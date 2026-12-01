@@ -35,6 +35,10 @@ export const artifactStatuses = [
 
 const timestampSchema = z.iso.datetime();
 const stringArraySchema = z.array(z.string().trim().min(1).max(2000)).max(100);
+const optionalExecutionErrorSchema = z.preprocess(
+  (value) => (value === null ? undefined : value),
+  z.string().max(1000).optional(),
+);
 
 export const projectSchema = z
   .object({
@@ -69,6 +73,32 @@ export const projectSchema = z
         code: "custom",
         path: ["trashedAt"],
         message: "Trashed projects require both trash metadata fields.",
+      });
+    }
+  });
+
+export const projectMembershipInvitationSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    invitedUserId: z.string().min(1),
+    invitedByUserId: z.string().min(1),
+    status: z.enum(["pending", "accepted", "rejected", "cancelled"]),
+    createdAt: timestampSchema,
+    updatedAt: timestampSchema,
+    respondedAt: timestampSchema.optional(),
+  })
+  .strict()
+  .superRefine((invitation, context) => {
+    if (
+      (invitation.status === "pending") !==
+      (invitation.respondedAt === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["respondedAt"],
+        message:
+          "Pending invitations must not have a response time; completed invitations require one.",
       });
     }
   });
@@ -237,7 +267,7 @@ export const approvalSchema = z
     reviewerUserId: z.string().min(1).optional(),
     decision: z.enum(["pending", "approved", "rejected", "changes_requested"]),
     comments: z.string().trim().max(4000),
-    reviewerComments: z.string().trim().max(4000).optional(),
+    reviewerComments: z.string().trim().min(1).max(4000).optional(),
     deliveryFeedback: z
       .array(
         z
@@ -302,6 +332,10 @@ export const auditEventSchema = z
       "project.exported",
       "project.updated",
       "project.members_changed",
+      "project.member_invited",
+      "project.member_invitation_accepted",
+      "project.member_invitation_rejected",
+      "project.member_invitation_cancelled",
       "project.trashed",
       "project.restored",
       "project.purged",
@@ -377,12 +411,12 @@ export const executionSchema = z
           status: z.enum(["pending", "running", "completed", "failed"]),
           startedAt: timestampSchema.optional(),
           completedAt: timestampSchema.optional(),
-          error: z.string().max(1000).optional(),
+          error: optionalExecutionErrorSchema,
         })
         .strict(),
     ),
     result: z.record(z.string(), z.unknown()).optional(),
-    error: z.string().max(1000).optional(),
+    error: optionalExecutionErrorSchema,
     startedAt: timestampSchema.optional(),
     completedAt: timestampSchema.optional(),
     durationMs: z.number().int().nonnegative().optional(),
@@ -529,14 +563,15 @@ export const createApprovalBodySchema = z
 export const patchApprovalBodySchema = z
   .object({
     decision: z.enum(["approved", "rejected", "changes_requested"]),
-    comments: z.string().trim().max(4000).default(""),
+    comments: z.string().trim().min(1).max(4000).optional(),
     reviewerComments: z.string().trim().max(4000).optional(),
   })
   .strict()
   .refine(
     (value) =>
-      value.reviewerComments === undefined || value.comments.length === 0,
-    "Use either comments or reviewerComments, not both.",
+      (value.comments === undefined) !==
+      (value.reviewerComments === undefined),
+    "Provide a reason using comments or reviewerComments, but not both.",
   );
 
 export const createDeliveryFeedbackBodySchema = z
@@ -595,6 +630,9 @@ export const workflowJobBodySchema = z
   });
 
 export type ProjectRecord = z.infer<typeof projectSchema>;
+export type ProjectMembershipInvitationRecord = z.infer<
+  typeof projectMembershipInvitationSchema
+>;
 export function hasProjectContext(project: ProjectRecord): boolean {
   return Boolean(
     project.description.trim() ||
