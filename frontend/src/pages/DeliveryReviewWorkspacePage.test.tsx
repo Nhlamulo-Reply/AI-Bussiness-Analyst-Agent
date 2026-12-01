@@ -61,11 +61,25 @@ const resource = {
 
 describe("DeliveryReviewWorkspacePage", () => {
   beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, "close", {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
     vi.stubEnv("VITE_API_BASE_URL", "/api/v1");
     setSession({ accessToken: "delivery-token", user });
   });
 
   afterEach(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
     clearSession();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -76,6 +90,9 @@ describe("DeliveryReviewWorkspacePage", () => {
       reviewerUserId: string;
       comments: string;
       createdAt: string;
+      id?: string;
+      withdrawnAt?: string;
+      withdrawnByUserId?: string;
     }> = [];
     const fetchMock = vi
       .fn()
@@ -107,11 +124,24 @@ describe("DeliveryReviewWorkspacePage", () => {
             };
             deliveryFeedback = [
               {
+                id: "feedback-1",
                 reviewerUserId: user.id,
                 comments: body.comments,
                 createdAt: "2026-11-23T08:00:00.000Z",
               },
             ];
+            data = { ...approval, deliveryFeedback };
+          } else if (
+            url.endsWith(
+              "/approvals/approval-1/delivery-feedback/feedback-1/withdraw",
+            ) &&
+            method === "PATCH"
+          ) {
+            deliveryFeedback = deliveryFeedback.map((feedback) => ({
+              ...feedback,
+              withdrawnAt: "2026-11-23T08:30:00.000Z",
+              withdrawnByUserId: user.id,
+            }));
             data = { ...approval, deliveryFeedback };
           } else {
             throw new Error(`Unexpected request: ${method} ${url}`);
@@ -167,10 +197,21 @@ describe("DeliveryReviewWorkspacePage", () => {
     await waitFor(() => {
       expect(deliveryFeedback[0]?.comments).toBe("Add a rollback plan.");
       expect(screen.getByText(/Add a rollback plan\./)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Withdraw" })).toBeInTheDocument();
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/approvals/approval-1/delivery-feedback",
       expect.objectContaining({ method: "POST" }),
+    );
+    await userActions.click(screen.getByRole("button", { name: "Withdraw" }));
+    await userActions.click(
+      screen.getByRole("button", { name: "Withdraw feedback" }),
+    );
+    expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
+    expect(deliveryFeedback[0]?.withdrawnByUserId).toBe(user.id);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/approvals/approval-1/delivery-feedback/feedback-1/withdraw",
+      expect.objectContaining({ method: "PATCH" }),
     );
     queryClient.clear();
   });
@@ -289,6 +330,74 @@ describe("DeliveryReviewWorkspacePage", () => {
         screen.getAllByText("Approved", { exact: true }).length,
       ).toBeGreaterThan(0);
     });
+    queryClient.clear();
+  });
+
+  it("loads the email-linked approval even when it is outside the visible page", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(
+        async (input: RequestInfo | URL, options?: RequestInit) => {
+          const url = String(input);
+          const method = options?.method ?? "GET";
+          let data: unknown;
+
+          if (url.endsWith("/auth/me")) {
+            data = { user };
+          } else if (url.endsWith("/projects/project-1")) {
+            data = project;
+          } else if (url.includes("/projects/project-1/delivery-reviews?")) {
+            data = { items: [], page: 1, limit: 12, total: 20 };
+          } else if (
+            url.endsWith("/approvals/approval-1") &&
+            method === "GET"
+          ) {
+            data = {
+              approval: { ...approval, decision: "approved" },
+              resource,
+            };
+          } else {
+            throw new Error(`Unexpected request: ${method} ${url}`);
+          }
+
+          return Response.json({
+            success: true,
+            data,
+            requestId: "delivery-deep-link-test",
+          });
+        },
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <MemoryRouter
+            initialEntries={[
+              "/app/projects/project-1/delivery-reviews?approvalId=approval-1",
+            ]}
+          >
+            <Routes>
+              <Route
+                path="/app/projects/:projectId/delivery-reviews"
+                element={<DeliveryReviewWorkspacePage />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Implementation risk" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/approvals/approval-1",
+      expect.objectContaining({ method: "GET" }),
+    );
     queryClient.clear();
   });
 });

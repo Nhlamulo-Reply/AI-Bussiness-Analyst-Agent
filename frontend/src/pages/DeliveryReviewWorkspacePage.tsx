@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -9,6 +9,7 @@ import {
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { Dialog } from "../components/ui/Dialog";
 import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorPanel } from "../components/ui/ErrorPanel";
 import { LoadingSkeleton } from "../components/ui/LoadingSkeleton";
@@ -19,7 +20,9 @@ import { hasPermission } from "../features/auth/permissions";
 import {
   approvalPageSize,
   useAddDeliveryFeedback,
+  useApprovalDetails,
   useProjectDeliveryReviews,
+  useWithdrawDeliveryFeedback,
 } from "../features/approvals/approval-queries";
 import { getApprovalSubmitterComments } from "../features/approvals/approval.schemas";
 import { useProject } from "../features/projects/project-queries";
@@ -46,6 +49,7 @@ const decisionTones = {
 
 export function DeliveryReviewWorkspacePage() {
   const { projectId = "" } = useParams();
+  const [searchParams] = useSearchParams();
   const { session } = useAuth();
   const canReview = hasPermission(session?.user.roles, "delivery.review");
   const projectQuery = useProject(projectId);
@@ -56,13 +60,35 @@ export function DeliveryReviewWorkspacePage() {
     approvalId: string;
   } | null>(null);
   const [comments, setComments] = useState("");
-  const reviewsQuery = useProjectDeliveryReviews(projectId, page, canReview);
-  const feedbackMutation = useAddDeliveryFeedback(projectId);
+  const [feedbackToWithdraw, setFeedbackToWithdraw] = useState<{
+    approvalId: string;
+    feedbackId: string;
+  } | null>(null);
   const selectedApprovalId =
-    selection?.projectId === projectId ? selection.approvalId : "";
-  const selectedReview = reviewsQuery.data?.items.find(
+    selection?.projectId === projectId
+      ? selection.approvalId
+      : (searchParams.get("approvalId") ?? "");
+  const reviewsQuery = useProjectDeliveryReviews(projectId, page, canReview);
+  const listedReview = reviewsQuery.data?.items.find(
     ({ approval }) => approval.id === selectedApprovalId,
   );
+  const selectedDetailsQuery = useApprovalDetails(
+    selectedApprovalId,
+    canReview &&
+      searchParams.get("approvalId") === selectedApprovalId &&
+      reviewsQuery.isFetched &&
+      !listedReview,
+  );
+  const feedbackMutation = useAddDeliveryFeedback(projectId);
+  const withdrawMutation = useWithdrawDeliveryFeedback(projectId);
+  const selectedReview =
+    listedReview ??
+    (selectedDetailsQuery.data
+      ? {
+          approval: selectedDetailsQuery.data.approval,
+          resource: selectedDetailsQuery.data.resource,
+        }
+      : undefined);
   const pageCount = Math.max(
     1,
     Math.ceil((reviewsQuery.data?.total ?? 0) / approvalPageSize),
@@ -78,6 +104,18 @@ export function DeliveryReviewWorkspacePage() {
     ? getApiErrorPresentation(
         feedbackMutation.error,
         "Your delivery feedback could not be saved.",
+      )
+    : undefined;
+  const selectedDetailsError = selectedDetailsQuery.error
+    ? getApiErrorPresentation(
+        selectedDetailsQuery.error,
+        "This delivery review could not be loaded.",
+      )
+    : undefined;
+  const withdrawError = withdrawMutation.error
+    ? getApiErrorPresentation(
+        withdrawMutation.error,
+        "Your delivery feedback could not be withdrawn.",
       )
     : undefined;
 
@@ -155,6 +193,8 @@ export function DeliveryReviewWorkspacePage() {
                         setSelection({ projectId, approvalId: approval.id });
                         setComments("");
                         feedbackMutation.reset();
+                        setFeedbackToWithdraw(null);
+                        withdrawMutation.reset();
                       }}
                       type="button"
                     >
@@ -227,6 +267,16 @@ export function DeliveryReviewWorkspacePage() {
                   title="Select a delivery review"
                   description="Choose an item to inspect it and leave delivery feedback."
                 />
+              ) : !selectedReview && selectedDetailsQuery.isPending ? (
+                <div aria-label="Loading delivery review" role="status">
+                  <LoadingSkeleton lines={5} />
+                </div>
+              ) : !selectedReview && selectedDetailsError ? (
+                <ErrorPanel
+                  message={selectedDetailsError.message}
+                  requestId={selectedDetailsError.requestId}
+                  title="Delivery review unavailable"
+                />
               ) : !selectedReview ? (
                 <EmptyState
                   icon={MessageSquareText}
@@ -290,15 +340,43 @@ export function DeliveryReviewWorkspacePage() {
                         {selectedReview.approval.deliveryFeedback.map(
                           (feedback) => (
                             <li
-                              key={`${feedback.reviewerUserId}-${feedback.createdAt}`}
+                              key={
+                                feedback.id ??
+                                `${feedback.reviewerUserId}-${feedback.createdAt}`
+                              }
                             >
-                              <strong>{feedback.reviewerUserId}</strong>:{" "}
-                              {feedback.comments}{" "}
-                              <time dateTime={feedback.createdAt}>
-                                {reviewDateFormatter.format(
-                                  new Date(feedback.createdAt),
-                                )}
-                              </time>
+                              <div>
+                                <strong>{feedback.reviewerUserId}</strong>:{" "}
+                                {feedback.comments}{" "}
+                                <time dateTime={feedback.createdAt}>
+                                  {reviewDateFormatter.format(
+                                    new Date(feedback.createdAt),
+                                  )}
+                                </time>
+                                {feedback.withdrawnAt ? (
+                                  <Badge tone="neutral">Withdrawn</Badge>
+                                ) : null}
+                              </div>
+                              {feedback.id &&
+                              feedback.reviewerUserId === session?.user.id &&
+                              !feedback.withdrawnAt ? (
+                                <Button
+                                  disabled={withdrawMutation.isPending}
+                                  onClick={() => {
+                                    const feedbackId = feedback.id;
+                                    if (!feedbackId) return;
+                                    setFeedbackToWithdraw({
+                                      approvalId: selectedReview.approval.id,
+                                      feedbackId,
+                                    });
+                                  }}
+                                  size="small"
+                                  type="button"
+                                  variant="danger"
+                                >
+                                  Withdraw
+                                </Button>
+                              ) : null}
                             </li>
                           ),
                         )}
@@ -353,12 +431,68 @@ export function DeliveryReviewWorkspacePage() {
                       title="Feedback not saved"
                     />
                   ) : null}
+                  {withdrawError ? (
+                    <ErrorPanel
+                      message={withdrawError.message}
+                      requestId={withdrawError.requestId}
+                      title="Feedback not withdrawn"
+                    />
+                  ) : null}
                 </div>
               )}
             </Card>
           </div>
         </>
       )}
+      <Dialog
+        description="The comment remains in review history and is marked as withdrawn. You can add corrected feedback afterward."
+        onOpenChange={(open) => {
+          if (!open && !withdrawMutation.isPending) {
+            setFeedbackToWithdraw(null);
+            withdrawMutation.reset();
+          }
+        }}
+        open={Boolean(feedbackToWithdraw)}
+        title="Withdraw your delivery feedback?"
+      >
+        {feedbackToWithdraw ? (
+          <div className="trash-confirmation-dialog">
+            <p>
+              Withdraw this feedback? The original comment will remain in the
+              history as withdrawn.
+            </p>
+            {withdrawError ? (
+              <ErrorPanel
+                message={withdrawError.message}
+                requestId={withdrawError.requestId}
+                title="Feedback not withdrawn"
+              />
+            ) : null}
+            <div className="dialog__actions">
+              <Button
+                disabled={withdrawMutation.isPending}
+                onClick={() => setFeedbackToWithdraw(null)}
+                type="button"
+                variant="secondary"
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={withdrawMutation.isPending}
+                onClick={() =>
+                  withdrawMutation.mutate(feedbackToWithdraw, {
+                    onSuccess: () => setFeedbackToWithdraw(null),
+                  })
+                }
+                type="button"
+                variant="danger"
+              >
+                {withdrawMutation.isPending ? "Withdrawing" : "Withdraw feedback"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
     </section>
   );
 }

@@ -494,6 +494,55 @@ export const openApiDocument = {
         },
       },
     },
+    "/project-membership-invitations/{id}": {
+      get: {
+        summary: "Get a project membership invitation for its invited user",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          ...ok,
+          "200": {
+            description: "Invitation and minimal project details",
+          },
+          "404": { description: "Invitation not found or not assigned to user" },
+        },
+      },
+    },
+    "/project-membership-invitations/{id}/respond": {
+      post: {
+        summary: "Accept or reject a project membership invitation",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        requestBody: jsonBody({
+          type: "object",
+          required: ["decision"],
+          properties: {
+            decision: { type: "string", enum: ["accepted", "rejected"] },
+          },
+          additionalProperties: false,
+        }),
+        responses: {
+          ...ok,
+          "403": { description: "The invited user's account is ineligible" },
+          "404": { description: "Invitation not found or not assigned to user" },
+          "409": { description: "Invitation is no longer pending" },
+        },
+      },
+    },
     "/requirements/{id}": {
       patch: {
         summary: "Revise a draft requirement and create a version snapshot",
@@ -628,7 +677,7 @@ export const openApiDocument = {
     "/approvals/{id}": {
       get: {
         summary:
-          "Get an approval and its current requirement or artifact (Product Owner only)",
+          "Get an approval and its current requirement or artifact (Product Owner, or Delivery Lead for delivery artifacts)",
         security: bearerSecurity,
         parameters: [
           {
@@ -644,7 +693,7 @@ export const openApiDocument = {
             description:
               "Approval record and its current requirement or artifact resource",
           },
-          "403": { description: "Product Owner role required" },
+          "403": { description: "The user cannot review this artifact" },
           "404": { description: "Approval not found or inaccessible" },
         },
       },
@@ -670,20 +719,26 @@ export const openApiDocument = {
             },
             reviewerComments: {
               type: "string",
+              minLength: 1,
               description:
-                "Product Owner feedback, stored separately from submitter comments. The legacy comments field remains accepted.",
+                "Required reason for the Product Owner's decision; stored separately from submitter comments.",
             },
             comments: {
               type: "string",
-              description: "Legacy alias for reviewerComments.",
+              minLength: 1,
+              description: "Required legacy alias for reviewerComments.",
             },
           },
+          oneOf: [
+            { required: ["reviewerComments"] },
+            { required: ["comments"] },
+          ],
           additionalProperties: false,
         }),
         responses: {
           ...ok,
           "403": {
-            description: "Product Owner role required or self-review attempted",
+          description: "Product Owner role required or self-review attempted",
           },
           "409": { description: "Approval already decided" },
         },
@@ -754,6 +809,35 @@ export const openApiDocument = {
             description: "Delivery Lead role or delivery artifact required",
           },
           "404": { description: "Approval not found or inaccessible" },
+        },
+      },
+    },
+    "/approvals/{id}/delivery-feedback/{feedbackId}/withdraw": {
+      patch: {
+        summary:
+          "Withdraw the current Delivery Lead's feedback while retaining its audit history",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+          {
+            name: "feedbackId",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          ...ok,
+          "403": {
+            description: "Only the Delivery Lead who authored feedback may withdraw it",
+          },
+          "404": { description: "Feedback not found or inaccessible" },
+          "409": { description: "Feedback was already withdrawn" },
         },
       },
     },
@@ -846,13 +930,19 @@ export const openApiDocument = {
     "/admin/users/invitations": {
       post: {
         summary:
-          "Create an inactive user and return a one-time password-setup invitation link (admin only)",
+          "Create an inactive user, email a one-time password-setup link, and return the link with email delivery status (admin only)",
         security: bearerSecurity,
         requestBody: jsonBody({
           type: "object",
-          required: ["email", "roles"],
+          required: ["email", "message", "roles"],
           properties: {
             email: { type: "string", format: "email" },
+            message: {
+              type: "string",
+              minLength: 3,
+              maxLength: 500,
+              description: "A brief message from the administrator.",
+            },
             roles: {
               type: "array",
               minItems: 1,
@@ -870,8 +960,14 @@ export const openApiDocument = {
           additionalProperties: false,
         }),
         responses: {
-          ...created,
-          "200": { description: "A pending invitation was refreshed" },
+          "201": {
+            description:
+              "Invitation created. The response includes the one-time link and email delivery status.",
+          },
+          "200": {
+            description:
+              "Pending invitation refreshed. The response includes the new one-time link and email delivery status.",
+          },
           "403": { description: "Admin role required" },
           "409": { description: "Email is already registered" },
         },
@@ -1181,6 +1277,125 @@ export const openApiDocument = {
         },
       },
     },
+    "/trash": {
+      get: {
+        summary:
+          "List records in Trash that the current user may access; administrators with trash access see all records",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "page",
+            in: "query",
+            schema: { type: "integer", minimum: 1, default: 1 },
+          },
+          {
+            name: "limit",
+            in: "query",
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+          },
+        ],
+        responses: {
+          ...ok,
+          "403": { description: "Trash access is not available for this role" },
+        },
+      },
+    },
+    "/trash/{resourceType}/{id}": {
+      delete: {
+        summary:
+          "Move a project, document, or eligible authored draft to Trash",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "resourceType",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+              enum: ["project", "document", "requirement", "artifact"],
+            },
+          },
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          ...ok,
+          "403": { description: "The current user cannot trash this record" },
+          "404": { description: "Record not found" },
+          "409": { description: "Record cannot be moved to Trash" },
+        },
+      },
+    },
+    "/trash/{resourceType}/{id}/restore": {
+      patch: {
+        summary:
+          "Restore a trashed record for its original actor, project owner, or administrator",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "resourceType",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+              enum: ["project", "document", "requirement", "artifact"],
+            },
+          },
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          ...ok,
+          "403": { description: "The current user cannot restore this record" },
+          "404": { description: "Trashed record not found" },
+        },
+      },
+    },
+    "/trash/{resourceType}/{id}/purge": {
+      delete: {
+        summary:
+          "Permanently delete an eligible record after 30 days (administrator-only)",
+        security: bearerSecurity,
+        parameters: [
+          {
+            name: "resourceType",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+              enum: ["project", "document", "requirement", "artifact"],
+            },
+          },
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        requestBody: jsonBody({
+          $ref: "#/components/schemas/PurgeTrashRecord",
+        }),
+        responses: {
+          ...ok,
+          "400": { description: "Confirmation or reason is invalid" },
+          "403": { description: "Purge permission is required" },
+          "404": { description: "Trashed record not found" },
+          "409": {
+            description:
+              "Retention period has not ended or protected records depend on the target",
+          },
+        },
+      },
+    },
     "/requirements/analyze": workflowSubmission(
       "Analyze source documents and create draft requirements",
     ),
@@ -1263,6 +1478,15 @@ export const openApiDocument = {
             maxItems: 10,
             uniqueItems: true,
           },
+        },
+        additionalProperties: false,
+      },
+      PurgeTrashRecord: {
+        type: "object",
+        required: ["confirmation", "reason"],
+        properties: {
+          confirmation: { type: "string", minLength: 1, maxLength: 240 },
+          reason: { type: "string", minLength: 10, maxLength: 1000 },
         },
         additionalProperties: false,
       },

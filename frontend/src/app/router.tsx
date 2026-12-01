@@ -21,9 +21,11 @@ import {
   ProjectDocumentLibraryRoute,
   ProjectExportRoute,
   ProjectListPage,
+  ProjectMembershipInvitationPage,
   ProjectOverviewPage,
   RequirementListRoute,
   SuspendedPage,
+  TrashPage,
   WorkflowWorkbenchRoute,
 } from "./lazy-pages";
 import { hasPermission } from "../features/auth/permissions";
@@ -82,6 +84,10 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <AppIndexRoute /> },
       {
+        path: "project-membership-invitations/:invitationId",
+        element: page(<ProjectMembershipInvitationPage />),
+      },
+      {
         path: "projects",
         element: (
           <RequirePermission permission="project.read">
@@ -94,6 +100,14 @@ export const router = createBrowserRouter([
         element: (
           <RequirePermission permission="project.create">
             {page(<CreateProjectPage />)}
+          </RequirePermission>
+        ),
+      },
+      {
+        path: "trash",
+        element: (
+          <RequirePermission permission={["project.read", "admin.trash"]}>
+            {page(<TrashPage />)}
           </RequirePermission>
         ),
       },

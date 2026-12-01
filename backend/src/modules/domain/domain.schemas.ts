@@ -35,6 +35,10 @@ export const artifactStatuses = [
 
 const timestampSchema = z.iso.datetime();
 const stringArraySchema = z.array(z.string().trim().min(1).max(2000)).max(100);
+const optionalExecutionErrorSchema = z.preprocess(
+  (value) => (value === null ? undefined : value),
+  z.string().max(1000).optional(),
+);
 
 export const projectSchema = z
   .object({
@@ -57,10 +61,47 @@ export const projectSchema = z
     ownerUserId: z.string().min(1),
     members: z.array(z.string().min(1)),
     status: z.enum(["active", "archived"]),
+    trashedAt: timestampSchema.optional(),
+    trashedByUserId: z.string().min(1).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((project, context) => {
+    if ((project.trashedAt === undefined) !== (project.trashedByUserId === undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["trashedAt"],
+        message: "Trashed projects require both trash metadata fields.",
+      });
+    }
+  });
+
+export const projectMembershipInvitationSchema = z
+  .object({
+    id: z.string().min(1),
+    projectId: z.string().min(1),
+    invitedUserId: z.string().min(1),
+    invitedByUserId: z.string().min(1),
+    status: z.enum(["pending", "accepted", "rejected", "cancelled"]),
+    createdAt: timestampSchema,
+    updatedAt: timestampSchema,
+    respondedAt: timestampSchema.optional(),
+  })
+  .strict()
+  .superRefine((invitation, context) => {
+    if (
+      (invitation.status === "pending") !==
+      (invitation.respondedAt === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["respondedAt"],
+        message:
+          "Pending invitations must not have a response time; completed invitations require one.",
+      });
+    }
+  });
 
 export const templateTypeSchema = z.enum([
   "project_intake",
@@ -100,6 +141,8 @@ export const documentRecordSchema = z
     status: z.enum(["uploaded", "archived"]),
     archivedAt: timestampSchema.optional(),
     archivedByUserId: z.string().min(1).optional(),
+    trashedAt: timestampSchema.optional(),
+    trashedByUserId: z.string().min(1).optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -116,6 +159,16 @@ export const documentRecordSchema = z
         path: ["archivedAt"],
         message:
           "Archived documents require archive metadata and active documents must not retain it.",
+      });
+    }
+    if (
+      (document.trashedAt === undefined) !==
+      (document.trashedByUserId === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["trashedAt"],
+        message: "Trashed documents require both trash metadata fields.",
       });
     }
   });
@@ -154,10 +207,24 @@ export const requirementSchema = z
       .strict(),
     version: z.number().int().positive(),
     createdByUserId: z.string().min(1),
+    trashedAt: timestampSchema.optional(),
+    trashedByUserId: z.string().min(1).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((requirement, context) => {
+    if (
+      (requirement.trashedAt === undefined) !==
+      (requirement.trashedByUserId === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["trashedAt"],
+        message: "Trashed requirements require both trash metadata fields.",
+      });
+    }
+  });
 
 export const artifactSchema = z
   .object({
@@ -171,10 +238,24 @@ export const artifactSchema = z
     data: z.record(z.string(), z.unknown()),
     version: z.number().int().positive(),
     createdByUserId: z.string().min(1),
+    trashedAt: timestampSchema.optional(),
+    trashedByUserId: z.string().min(1).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((artifact, context) => {
+    if (
+      (artifact.trashedAt === undefined) !==
+      (artifact.trashedByUserId === undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["trashedAt"],
+        message: "Trashed artifacts require both trash metadata fields.",
+      });
+    }
+  });
 
 export const approvalSchema = z
   .object({
@@ -186,16 +267,32 @@ export const approvalSchema = z
     reviewerUserId: z.string().min(1).optional(),
     decision: z.enum(["pending", "approved", "rejected", "changes_requested"]),
     comments: z.string().trim().max(4000),
-    reviewerComments: z.string().trim().max(4000).optional(),
+    reviewerComments: z.string().trim().min(1).max(4000).optional(),
     deliveryFeedback: z
       .array(
         z
           .object({
+            id: z.string().min(1).optional(),
             reviewerUserId: z.string().min(1),
             comments: z.string().trim().min(1).max(4000),
             createdAt: timestampSchema,
+            withdrawnAt: timestampSchema.optional(),
+            withdrawnByUserId: z.string().min(1).optional(),
           })
-          .strict(),
+          .strict()
+          .superRefine((feedback, context) => {
+            if (
+              (feedback.withdrawnAt === undefined) !==
+              (feedback.withdrawnByUserId === undefined)
+            ) {
+              context.addIssue({
+                code: "custom",
+                path: ["withdrawnAt"],
+                message:
+                  "Withdrawn delivery feedback requires both withdrawal metadata fields.",
+              });
+            }
+          }),
       )
       .optional(),
     createdAt: timestampSchema,
@@ -235,13 +332,28 @@ export const auditEventSchema = z
       "project.exported",
       "project.updated",
       "project.members_changed",
+      "project.member_invited",
+      "project.member_invitation_accepted",
+      "project.member_invitation_rejected",
+      "project.member_invitation_cancelled",
+      "project.trashed",
+      "project.restored",
+      "project.purged",
       "document.uploaded",
       "document.archived",
       "document.restored",
+      "document.trashed",
+      "document.purged",
       "requirement.created",
       "requirement.updated",
+      "requirement.trashed",
+      "requirement.restored",
+      "requirement.purged",
       "artifact.created",
       "artifact.updated",
+      "artifact.trashed",
+      "artifact.restored",
+      "artifact.purged",
       "workflow.started",
       "template.created",
       "template.updated",
@@ -250,6 +362,7 @@ export const auditEventSchema = z
       "approval.submitted",
       "approval.decided",
       "delivery.feedback_added",
+      "delivery.feedback_withdrawn",
       "password_reset.requested",
       "password_reset.completed",
       "google.login",
@@ -267,7 +380,9 @@ export const auditEventSchema = z
       "audit_event",
     ]),
     resourceId: z.string().min(1),
+    resourceLabel: z.string().min(1).optional(),
     projectId: z.string().min(1).optional(),
+    projectName: z.string().min(1).optional(),
     before: z.record(z.string(), z.unknown()).optional(),
     after: z.record(z.string(), z.unknown()).optional(),
     createdAt: timestampSchema,
@@ -296,12 +411,12 @@ export const executionSchema = z
           status: z.enum(["pending", "running", "completed", "failed"]),
           startedAt: timestampSchema.optional(),
           completedAt: timestampSchema.optional(),
-          error: z.string().max(1000).optional(),
+          error: optionalExecutionErrorSchema,
         })
         .strict(),
     ),
     result: z.record(z.string(), z.unknown()).optional(),
-    error: z.string().max(1000).optional(),
+    error: optionalExecutionErrorSchema,
     startedAt: timestampSchema.optional(),
     completedAt: timestampSchema.optional(),
     durationMs: z.number().int().nonnegative().optional(),
@@ -448,14 +563,15 @@ export const createApprovalBodySchema = z
 export const patchApprovalBodySchema = z
   .object({
     decision: z.enum(["approved", "rejected", "changes_requested"]),
-    comments: z.string().trim().max(4000).default(""),
+    comments: z.string().trim().min(1).max(4000).optional(),
     reviewerComments: z.string().trim().max(4000).optional(),
   })
   .strict()
   .refine(
     (value) =>
-      value.reviewerComments === undefined || value.comments.length === 0,
-    "Use either comments or reviewerComments, not both.",
+      (value.comments === undefined) !==
+      (value.reviewerComments === undefined),
+    "Provide a reason using comments or reviewerComments, but not both.",
   );
 
 export const createDeliveryFeedbackBodySchema = z
@@ -514,6 +630,9 @@ export const workflowJobBodySchema = z
   });
 
 export type ProjectRecord = z.infer<typeof projectSchema>;
+export type ProjectMembershipInvitationRecord = z.infer<
+  typeof projectMembershipInvitationSchema
+>;
 export function hasProjectContext(project: ProjectRecord): boolean {
   return Boolean(
     project.description.trim() ||

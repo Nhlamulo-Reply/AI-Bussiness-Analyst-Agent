@@ -96,6 +96,11 @@ export const DeliveryReviewWorkspacePage = lazy(() =>
     default: module.DeliveryReviewWorkspacePage,
   })),
 );
+export const ProjectMembershipInvitationPage = lazy(() =>
+  import("../pages/ProjectMembershipInvitationPage").then((module) => ({
+    default: module.ProjectMembershipInvitationPage,
+  })),
+);
 export const AdminPage = lazy(() =>
   import("../pages/AdminPage").then((module) => ({
     default: module.AdminPage,
@@ -104,6 +109,11 @@ export const AdminPage = lazy(() =>
 export const ProjectExportRoute = lazy(() =>
   import("../pages/ProjectExportPage").then((module) => ({
     default: module.ProjectExportRoute,
+  })),
+);
+export const TrashPage = lazy(() =>
+  import("../pages/TrashPage").then((module) => ({
+    default: module.TrashPage,
   })),
 );
 
